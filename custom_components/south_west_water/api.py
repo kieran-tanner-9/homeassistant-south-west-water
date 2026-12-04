@@ -1,4 +1,17 @@
-"""Async client for the (undocumented) South West Water My Account web API."""
+"""Async client for the (undocumented) South West Water My Account website.
+
+My Account is a Salesforce Experience Cloud (LWR) site. Every action on it is an
+Apex controller call made through the site's web runtime API:
+
+1. ``LoginFormController.login`` (as a guest) returns a ``frontdoor.jsp`` URL;
+   following it sets the session cookies.
+2. The authenticated home page embeds a CSRF token, which must be sent as the
+   ``CSRF-Token`` header on every subsequent call.
+3. ``UserDashboardController.getBillingContract`` lists the customer's properties
+   and ``SmartMeterController.checkSmartMeter`` returns each one's meter serial.
+4. ``SmartMeterController.getMeterReades`` returns consumption per interval and
+   ``SmartMeterController.getValidReadDates`` the latest read time.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +19,11 @@ import datetime as dt
 import json
 import logging
 import math
+import re
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, Final
+from zoneinfo import ZoneInfo
 
 import aiohttp
 
@@ -21,17 +36,23 @@ from .exceptions import (
 
 _LOGGER = logging.getLogger(__name__)
 
-BASE_URL: Final = "https://myaccountwebapi.southwestwater.co.uk/api"
-LOGIN_PATH: Final = "/SwwAuthenticate"
-USAGE_PATH: Final = "/SwwSmartMeter/Get"
+ORIGIN: Final = "https://myaccount.southwestwater.co.uk"
+SITE_URL: Final = f"{ORIGIN}/swwmyaccount"
+APEX_URL: Final = f"{SITE_URL}/webruntime/api/apex/execute"
+
+# Apex classes are referenced by their Salesforce record ID, as the site does.
+LOGIN_CLASS: Final = "@udd/01pNz0000033YlC"  # LoginFormController
+DASHBOARD_CLASS: Final = "@udd/01pNz000002jOaV"  # UserDashboardController
+SMART_METER_CLASS: Final = "@udd/01pNz000003HbRQ"  # SmartMeterController
 
 REQUEST_TIMEOUT: Final = aiohttp.ClientTimeout(total=30)
-LOGIN_OK_OUTCOME: Final = 1
 DEFAULT_HEADERS: Final = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-SouthWestWater",
     "Accept": "application/json, text/plain, */*",
 }
+SITE_TZ: Final = ZoneInfo("Europe/London")
 MIN_READING_DATETIME: Final = dt.datetime(2000, 1, 1, tzinfo=dt.UTC)
+_CSRF_RE: Final = re.compile(r'"csrfToken"\s*:\s*"((?:[^"\\]|\\.)+)"')
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,18 +64,23 @@ class MeterUsage:
 
 
 def _parse_timestamp(value: Any) -> dt.datetime | None:
-    """Parse an ISO 8601 timestamp, returning None if absent or malformed."""
+    """Parse an ISO 8601 timestamp (UK local time if naive), or return None."""
     if not isinstance(value, str):
         return None
     try:
         parsed = dt.datetime.fromisoformat(value)
     except ValueError:
         return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.UTC)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=SITE_TZ)
+
+
+def _site_date(value: dt.date) -> str:
+    """Format a date the way the website does (unpadded ``YYYY-M-D``)."""
+    return f"{value.year}-{value.month}-{value.day}"
 
 
 class SouthWestWaterClient:
-    """Client for the South West Water API.
+    """Client for the South West Water My Account website.
 
     Authentication is cookie based, so pass a session dedicated to this client
     (e.g. ``async_create_clientsession``) rather than HA's shared session.
@@ -65,15 +91,20 @@ class SouthWestWaterClient:
         session: aiohttp.ClientSession,
         username: str,
         password: str,
-        meter_ref: str,
+        meter_ref: str | None = None,
         last_good_usage: MeterUsage | None = None,
     ) -> None:
-        """Initialise the client."""
+        """Initialise the client.
+
+        ``meter_ref`` is the smart meter serial number. If omitted (or not found
+        on the account) the first smart meter on the account is used.
+        """
         self._session = session
         self._username = username
         self._password = password
-        self._meter_ref = meter_ref
-        self._authenticated = False
+        self._meter_ref = (meter_ref or "").strip() or None
+        self._serial: str | None = None
+        self._csrf_token: str | None = None
         self._last_good_usage = last_good_usage
 
     @property
@@ -86,6 +117,11 @@ class SouthWestWaterClient:
         """Set the last validated usage reading."""
         self._last_good_usage = value
 
+    @property
+    def meter_serial(self) -> str | None:
+        """Return the smart meter serial in use, once discovered."""
+        return self._serial
+
     def _clear_cookies(self) -> None:
         """Clear the session cookie jar to prevent stale session cookies."""
         cookie_jar = getattr(self._session, "cookie_jar", None)
@@ -93,26 +129,82 @@ class SouthWestWaterClient:
             cookie_jar.clear()
 
     async def async_login(self) -> None:
-        """Authenticate, raising SouthWestWaterAuthError if rejected.
-
-        The configured username can be either a My Account username or an email
-        address; as on the website, it is sent as both ``userId`` and ``email``.
-        """
+        """Authenticate, raising SouthWestWaterAuthError if rejected."""
         self._clear_cookies()
-        _LOGGER.debug("Logging in to South West Water API (fresh session)")
-        payload = {
-            "userId": self._username,
-            "pwd": self._password,
-            "email": self._username,
-        }
-        status, data = await self._post(LOGIN_PATH, payload)
+        self._csrf_token = None
+        _LOGGER.debug("Logging in to South West Water My Account (fresh session)")
+
+        status, data = await self._post_apex(
+            LOGIN_CLASS,
+            "login",
+            {
+                "myaccountUsername": self._username,
+                "password": self._password,
+                "basePathValue": f"{SITE_URL}/",
+            },
+            guest=True,
+        )
         if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
             raise SouthWestWaterAuthError("Login rejected")
         if status != HTTPStatus.OK or not isinstance(data, dict):
             raise SouthWestWaterResponseError(f"Unexpected login response ({status})")
-        if data.get("opOutcomeCode") != LOGIN_OK_OUTCOME:
+        redirect = data.get("returnValue")
+        if not redirect:
+            # The site returns no URL when the username or password is wrong.
             raise SouthWestWaterAuthError("Invalid username or password")
-        self._authenticated = True
+        if not isinstance(redirect, str) or not redirect.startswith(f"{ORIGIN}/"):
+            raise SouthWestWaterResponseError("Unexpected login redirect")
+
+        # Following the frontdoor URL sets the session cookies.
+        status, _ = await self._get(redirect)
+        if status != HTTPStatus.OK:
+            raise SouthWestWaterResponseError(f"Unexpected session response ({status})")
+
+        status, html = await self._get(f"{SITE_URL}/")
+        if status != HTTPStatus.OK:
+            raise SouthWestWaterResponseError(f"Unexpected home page response ({status})")
+        match = _CSRF_RE.search(html)
+        if match is None or '"isGuest":false' not in html:
+            raise SouthWestWaterAuthError("Session not established after login")
+        try:
+            self._csrf_token = json.loads(f'"{match.group(1)}"')
+        except ValueError as err:
+            raise SouthWestWaterResponseError("Malformed CSRF token") from err
+
+    async def async_get_meter_serial(self) -> str:
+        """Return the smart meter serial to poll, discovering it if needed."""
+        if self._serial is not None:
+            return self._serial
+
+        contracts = await self._call(DASHBOARD_CLASS, "getBillingContract", {})
+        addresses = contracts.get("addressesMap") if isinstance(contracts, dict) else None
+        if not isinstance(addresses, list):
+            raise SWWApiError("Billing contract response missing addressesMap")
+
+        serials: list[str] = []
+        for address in addresses:
+            contract_id = address.get("id") if isinstance(address, dict) else None
+            if not contract_id:
+                continue
+            meter = await self._call(
+                SMART_METER_CLASS, "checkSmartMeter", {"billingContractId": contract_id}
+            )
+            if isinstance(meter, dict) and meter.get("IsSmartMeter") and meter.get("SerialNumber"):
+                serials.append(str(meter["SerialNumber"]).strip())
+
+        if not serials:
+            raise SWWApiError("No smart meter found on this account")
+        if self._meter_ref and self._meter_ref in serials:
+            self._serial = self._meter_ref
+        else:
+            if self._meter_ref:
+                _LOGGER.warning(
+                    "Configured meter reference not found among the %d smart meter(s) "
+                    "on this account; using the first one",
+                    len(serials),
+                )
+            self._serial = serials[0]
+        return self._serial
 
     async def async_get_usage(
         self,
@@ -123,61 +215,52 @@ class SouthWestWaterClient:
         """Return cumulative usage between two datetimes."""
         # Always log in freshly with a cleared cookie jar for each usage refresh.
         await self.async_login()
+        serial = await self.async_get_meter_serial()
 
+        start_date = start.astimezone(SITE_TZ).date()
+        end_date = end.astimezone(SITE_TZ).date()
         _LOGGER.debug(
             "South West Water poll date window: start=%s, end=%s, interval=%s",
-            start.isoformat(),
-            end.isoformat(),
+            start_date,
+            end_date,
             interval,
         )
-        payload = {
-            "meterRef": self._meter_ref_payload(),
-            "startDateTime": start.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-            "endDateTime": end.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.999Z"),
-            "interval": interval,
-        }
-        status, data = await self._post(USAGE_PATH, payload)
-        keys = list(data.keys()) if isinstance(data, dict) else None
-        _LOGGER.debug("South West Water usage response: status=%s, keys=%s", status, keys)
+        reads = await self._call(
+            SMART_METER_CLASS,
+            "getMeterReades",
+            {
+                "serialNumber": serial,
+                "startDate": _site_date(start_date),
+                "endDate": _site_date(end_date),
+                "interval": interval,
+            },
+        )
+        if not isinstance(reads, dict) or not reads.get("IsDataPresent"):
+            raise SWWApiError("Usage response reports no data present")
+        rows = reads.get("Body")
+        if not isinstance(rows, list) or not rows:
+            raise SWWApiError("Usage response has no readings")
+        _LOGGER.debug("South West Water usage response: %d rows", len(rows))
 
-        if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
-            # Session expired or rejected: re-authenticate freshly and retry once.
-            _LOGGER.debug("Usage session rejected (%s); re-authenticating and retrying", status)
-            await self.async_login()
-            status, data = await self._post(USAGE_PATH, payload)
-            keys = list(data.keys()) if isinstance(data, dict) else None
-            _LOGGER.debug("South West Water retry response: status=%s, keys=%s", status, keys)
+        # 1. Validate and sum consumption
+        total = 0.0
+        for row in rows:
+            raw = row.get("Cons") if isinstance(row, dict) else None
+            if raw is None or isinstance(raw, bool):
+                raise SWWApiError("Usage row missing consumption")
+            try:
+                value = float(raw)
+            except (ValueError, TypeError) as err:
+                raise SWWApiError(f"Usage row consumption is not a number: {raw!r}") from err
+            if math.isnan(value) or math.isinf(value):
+                raise SWWApiError(f"Usage row consumption is not finite: {value}")
+            total += value
+        total = round(total, 3)
 
-        if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
-            raise SouthWestWaterAuthError("Session rejected after re-login")
-        if status != HTTPStatus.OK:
-            raise SWWApiError(f"Unexpected usage response status ({status})")
-        if not isinstance(data, dict):
-            raise SWWApiError(f"Unexpected usage response body: {type(data).__name__}")
-
-        # 1. Validate totalUsage
-        raw_total = data.get("totalUsage")
-        if raw_total is None or isinstance(raw_total, bool):
-            raise SWWApiError("Usage response missing or null totalUsage")
-        try:
-            total = float(raw_total)
-        except (ValueError, TypeError) as err:
-            raise SWWApiError(
-                f"Usage response totalUsage is not a valid number: {raw_total!r}"
-            ) from err
-
-        if math.isnan(total) or math.isinf(total):
-            raise SWWApiError(f"Usage response totalUsage is not finite: {total}")
-
-        # 2. Validate latestReadingDateTime
-        raw_reading = data.get("latestReadingDateTime")
-        if not raw_reading:
-            raise SWWApiError("Usage response missing latestReadingDateTime")
-        latest_reading = _parse_timestamp(raw_reading)
+        # 2. Validate latest reading time
+        latest_reading = await self._async_get_latest_reading(serial)
         if latest_reading is None or latest_reading < MIN_READING_DATETIME:
-            raise SWWApiError(
-                f"Usage response latestReadingDateTime invalid or before 2000: {raw_reading!r}"
-            )
+            raise SWWApiError("Latest reading time invalid or before 2000")
 
         # 3. Check against last good value
         if self._last_good_usage is not None:
@@ -187,7 +270,7 @@ class SouthWestWaterClient:
 
             is_rollover = False
             if last_year is not None:
-                if latest_reading.year > last_year or start.year > last_year:
+                if latest_reading.year > last_year or start_date.year > last_year:
                     is_rollover = True
 
             if total < last_total and not is_rollover:
@@ -206,33 +289,74 @@ class SouthWestWaterClient:
         return usage
 
     async def async_get_year_to_date(self, now: dt.datetime | None = None) -> MeterUsage:
-        """Return usage from 1 January (UTC) of the current year until now."""
-        now = now or dt.datetime.now(dt.UTC)
-        start = dt.datetime(now.year, 1, 1, tzinfo=dt.UTC)
-        end = now.replace(hour=23, minute=59, second=59)
-        return await self.async_get_usage(start, end)
+        """Return usage from 1 January (UK time) of the current year until now."""
+        now = (now or dt.datetime.now(dt.UTC)).astimezone(SITE_TZ)
+        start = dt.datetime(now.year, 1, 1, tzinfo=SITE_TZ)
+        return await self.async_get_usage(start, now)
 
-    def _meter_ref_payload(self) -> int | str:
-        """Return the meter reference as the API expects it (a JSON number)."""
-        return int(self._meter_ref) if self._meter_ref.isdigit() else self._meter_ref
+    async def _async_get_latest_reading(self, serial: str) -> dt.datetime | None:
+        """Return the time of the most recent meter read."""
+        dates = await self._call(SMART_METER_CLASS, "getValidReadDates", {"serialNumber": serial})
+        if not isinstance(dates, dict) or not dates.get("IsDataPresent"):
+            return None
+        body = dates.get("Body")
+        return _parse_timestamp(body.get("LatestReadDateTime")) if isinstance(body, dict) else None
 
-    async def _post(self, path: str, payload: dict[str, Any]) -> tuple[int, Any]:
-        """POST JSON and return (status, parsed body or None)."""
+    async def _call(self, classname: str, method: str, params: dict[str, Any]) -> Any:
+        """Call an authenticated Apex method, re-logging in once if rejected."""
+        if self._csrf_token is None:
+            await self.async_login()
+        status, data = await self._post_apex(classname, method, params)
+        if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+            _LOGGER.debug("%s rejected (%s); re-authenticating and retrying", method, status)
+            await self.async_login()
+            status, data = await self._post_apex(classname, method, params)
+        if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+            raise SouthWestWaterAuthError("Session rejected after re-login")
+        if status != HTTPStatus.OK:
+            raise SWWApiError(f"Unexpected {method} response status ({status})")
+        if not isinstance(data, dict) or "returnValue" not in data:
+            raise SWWApiError(f"Unexpected {method} response body")
+        return data["returnValue"]
+
+    async def _post_apex(
+        self, classname: str, method: str, params: dict[str, Any], *, guest: bool = False
+    ) -> tuple[int, Any]:
+        """POST an Apex action and return (status, parsed body or None)."""
+        headers = {**DEFAULT_HEADERS, "Origin": ORIGIN, "Referer": f"{SITE_URL}/"}
+        if not guest and self._csrf_token:
+            headers["CSRF-Token"] = self._csrf_token
+        payload = {
+            "namespace": "",
+            "classname": classname,
+            "method": method,
+            "isContinuation": False,
+            "params": params,
+            "cacheable": False,
+        }
+        query = {"language": "en-GB", "asGuest": str(guest).lower(), "htmlEncode": "false"}
         try:
             async with self._session.post(
-                f"{BASE_URL}{path}",
-                json=payload,
-                headers=DEFAULT_HEADERS,
-                timeout=REQUEST_TIMEOUT,
+                APEX_URL, params=query, json=payload, headers=headers, timeout=REQUEST_TIMEOUT
             ) as resp:
                 text = await resp.text()
                 if resp.status >= HTTPStatus.BAD_REQUEST:
                     # Never includes the request payload, so no credentials.
-                    _LOGGER.debug("POST %s returned HTTP %s: %.300s", path, resp.status, text)
+                    _LOGGER.debug("Apex %s returned HTTP %s: %.300s", method, resp.status, text)
                 try:
                     body = json.loads(text)
                 except ValueError:
                     body = None
                 return resp.status, body
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise SouthWestWaterConnectionError("Cannot reach South West Water") from err
+
+    async def _get(self, url: str) -> tuple[int, str]:
+        """GET a page (following redirects) and return (status, text)."""
+        try:
+            async with self._session.get(
+                url, headers=DEFAULT_HEADERS, timeout=REQUEST_TIMEOUT
+            ) as resp:
+                return resp.status, await resp.text()
         except (TimeoutError, aiohttp.ClientError) as err:
             raise SouthWestWaterConnectionError("Cannot reach South West Water") from err

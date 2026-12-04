@@ -23,9 +23,6 @@
   <a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=south_west_water"><img alt="Add integration" src="https://my.home-assistant.io/badges/config_flow_start.svg"></a>
 </p>
 
-> [!CAUTION]
-> **Currently out of order.** This Home Assistant Marketplace integration is currently not working due to recent updates on South West Water's end. I am in the process of updating the integration and aim to have this resolved within the next week.
-
 > [!WARNING]
 > **Unofficial.** Not affiliated with South West Water. It uses an undocumented
 > web API that may change or stop working without notice.
@@ -48,7 +45,13 @@
 ## Requirements
 
 - Home Assistant 2026.10 or later
-- A South West Water **My Account** login with a smart meter
+- A South West Water **My Account** login (at [myaccount.southwestwater.co.uk](https://myaccount.southwestwater.co.uk/swwmyaccount/)) with a smart meter
+
+> [!IMPORTANT]
+> South West Water moved My Account to a new website in late 2026. Versions before 2.0.0 can no
+> longer sign in. After updating, existing setups should work without changes as long as your
+> username and password still work on the new site. If they don't, Home Assistant will ask you to
+> sign in again.
 
 ## Installation (HACS)
 
@@ -71,9 +74,9 @@
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| **Username or email** | — | What you sign in with on the South West Water website |
+| **Email address or username** | — | What you type into the Username box on My Account (normally your email) |
 | **Password** | — | Your My Account password |
-| **Meter reference** | — | Smart meter reference number |
+| **Meter serial number** | *auto* | Optional. Your smart meter is found automatically; only needed if your account has more than one |
 | **Water supply rate** | £2.7129 / m³ | Clean water rate per m³ |
 | **Sewerage rate** | £3.8440 / m³ | Wastewater rate per m³ (set to 0 if on a septic tank) |
 | **Water standing charge** | £0.1630 / day | Daily service charge for clean water |
@@ -87,7 +90,7 @@
 
 ### Why did my water usage drop to 0 or become unavailable?
 
-South West Water's web API occasionally returns an empty or unauthenticated payload (reporting `0.0 m³` and a default date of `0001-01-01`) if the server session expires between polling intervals or if the utility's smart meter backend is temporarily unable to retrieve fresh meter data.
+South West Water's website occasionally returns no data, or an empty reading, if the session expires between polls or the smart meter backend can't fetch fresh readings for a while.
 
 The integration automatically detects this, rejects empty or dropped payloads, and preserves your last valid reading across transient poll failures to ensure your Home Assistant Energy dashboard statistics are never corrupted by zero readings. If multiple consecutive polls fail, the sensor transitions to `unavailable` until valid readings resume.
 

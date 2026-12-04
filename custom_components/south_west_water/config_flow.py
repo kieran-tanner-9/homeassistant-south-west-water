@@ -43,6 +43,7 @@ from .exceptions import (
     SouthWestWaterAuthError,
     SouthWestWaterConnectionError,
     SouthWestWaterError,
+    SWWApiError,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ USER_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_USERNAME): str,
         vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
-        vol.Required(CONF_METER_REF): str,
+        vol.Optional(CONF_METER_REF): str,
     }
 )
 REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR})
@@ -102,39 +103,45 @@ class SouthWestWaterConfigFlow(ConfigFlow, domain=DOMAIN):
         """Get the options flow for this handler."""
         return SouthWestWaterOptionsFlow()
 
-    async def _async_check_login(self, username: str, password: str, meter_ref: str) -> str | None:
-        """Try to log in, returning an error key on failure."""
+    async def _async_check_login(
+        self, username: str, password: str, meter_ref: str | None, *, discover: bool = True
+    ) -> tuple[str | None, str | None]:
+        """Log in (and find the smart meter), returning (error key, meter serial)."""
         client = SouthWestWaterClient(
             async_create_clientsession(self.hass), username, password, meter_ref
         )
         try:
             await client.async_login()
+            serial = await client.async_get_meter_serial() if discover else None
         except SouthWestWaterAuthError:
-            return "invalid_auth"
+            return "invalid_auth", None
         except SouthWestWaterConnectionError:
-            return "cannot_connect"
+            return "cannot_connect", None
+        except SWWApiError:
+            return "no_smart_meter", None
         except SouthWestWaterError:
-            return "unknown"
-        return None
+            return "unknown", None
+        return None, serial
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the initial credentials step."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            meter_ref = user_input[CONF_METER_REF].strip()
-            self._user_input = {
-                **user_input,
-                CONF_USERNAME: user_input[CONF_USERNAME].strip(),
-                CONF_METER_REF: meter_ref,
-            }
-            await self.async_set_unique_id(meter_ref)
-            self._abort_if_unique_id_configured()
-            error = await self._async_check_login(
-                self._user_input[CONF_USERNAME], self._user_input[CONF_PASSWORD], meter_ref
+            username = user_input[CONF_USERNAME].strip()
+            meter_ref = (user_input.get(CONF_METER_REF) or "").strip() or None
+            error, serial = await self._async_check_login(
+                username, user_input[CONF_PASSWORD], meter_ref
             )
-            if error is None:
+            if error is None and serial:
+                await self.async_set_unique_id(serial)
+                self._abort_if_unique_id_configured()
+                self._user_input = {
+                    CONF_USERNAME: username,
+                    CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    CONF_METER_REF: serial,
+                }
                 return await self.async_step_tariffs()
-            errors["base"] = error
+            errors["base"] = error or "no_smart_meter"
         return self.async_show_form(
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(
@@ -170,10 +177,11 @@ class SouthWestWaterConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         entry = self._get_reauth_entry()
         if user_input is not None:
-            error = await self._async_check_login(
+            error, _ = await self._async_check_login(
                 entry.data[CONF_USERNAME],
                 user_input[CONF_PASSWORD],
-                entry.data[CONF_METER_REF],
+                entry.data.get(CONF_METER_REF),
+                discover=False,
             )
             if error is None:
                 return self.async_update_reload_and_abort(
