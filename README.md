@@ -23,9 +23,6 @@
   <a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=south_west_water"><img alt="Add integration" src="https://my.home-assistant.io/badges/config_flow_start.svg"></a>
 </p>
 
-> [!CAUTION]
-> **Currently out of order.** This Home Assistant Marketplace integration is currently not working due to recent updates on South West Water's end. I am in the process of updating the integration and aim to have this resolved within the next week.
-
 > [!WARNING]
 > **Unofficial.** Not affiliated with South West Water. It uses an undocumented
 > web API that may change or stop working without notice.
