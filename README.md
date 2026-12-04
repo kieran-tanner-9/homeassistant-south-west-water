@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/kieran-tanner-9/homeassistant-south-west-water/releases"><img alt="Release" src="https://img.shields.io/github/v/release/kieran-tanner-9/homeassistant-south-west-water?style=flat-square"></a>
-  <a href="https://hacs.xyz"><img alt="HACS" src="https://img.shields.io/badge/HACS-Custom-orange?style=flat-square"></a>
+  <a href="https://hacs.xyz"><img alt="HACS" src="https://img.shields.io/badge/HACS-Default-41BDF5?style=flat-square"></a>
   <a href="https://github.com/kieran-tanner-9/homeassistant-south-west-water/actions/workflows/validate.yml"><img alt="Validate" src="https://img.shields.io/github/actions/workflow/status/kieran-tanner-9/homeassistant-south-west-water/validate.yml?branch=main&label=validate&style=flat-square"></a>
   <a href="https://github.com/kieran-tanner-9/homeassistant-south-west-water/actions/workflows/lint.yml"><img alt="Lint" src="https://img.shields.io/github/actions/workflow/status/kieran-tanner-9/homeassistant-south-west-water/lint.yml?branch=main&label=lint&style=flat-square"></a>
   <a href="https://github.com/kieran-tanner-9/homeassistant-south-west-water/actions/workflows/tests.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/kieran-tanner-9/homeassistant-south-west-water/tests.yml?branch=main&label=tests&style=flat-square"></a>
@@ -38,7 +38,7 @@
 - ⚙️ **Customizable tariffs**: Set your water supply, sewerage, and daily standing charges. Pre-filled with standard South West Water metered rates, easily adjustable if you have a septic tank (no sewerage charge) or special allowances/discounts.
 - 🔄 **Options flow**: When annual rates change around April 1st, click **Configure** in Home Assistant to update your tariffs instantly.
 - 🔌 **One device** per meter, set up entirely from the UI.
-- 🔁 **Re-authentication prompt** if your password ever changes.
+- 🔁 **Re-authentication prompt** if your username or password ever changes.
 - 🕒 Polls every 6 hours, with a `last_reading` attribute showing when the utility last read the meter.
 - 🔒 Credentials and meter reference are automatically redacted from diagnostics.
 
@@ -53,12 +53,23 @@
 > username and password still work on the new site. If they don't, Home Assistant will ask you to
 > sign in again.
 
-## Installation (HACS)
+## Installation (Marketplace / HACS)
 
-1. Click **Open in HACS** above, or in HACS open the menu → **Custom repositories** and add
-   `https://github.com/kieran-tanner-9/homeassistant-south-west-water` as type **Integration**.
-2. Download **South West Water** and restart Home Assistant.
-3. Go to **Settings → Devices & services → Add integration** and choose **South West Water**.
+South West Water is in the default catalog — no custom repository needed.
+
+### Home Assistant 2026.11 or newer (Marketplace)
+
+Starting with Home Assistant 2026.11, HACS is built into Home Assistant as **Marketplace** ([more info](https://www.hacs.xyz/docs/marketplace/)).
+
+1. Go to **Settings → Marketplace** and search for **South West Water** (or click **Open in HACS** above — `/hacs` redirects to Marketplace).
+2. Click **Download** and restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration** (or click **Add integration** above) and choose **South West Water**.
+
+### Home Assistant 2026.10 (HACS)
+
+1. Click **Open in HACS** above, or open **HACS** in Home Assistant and search for **South West Water**.
+2. Click **Download** and restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration** (or click **Add integration** above) and choose **South West Water**.
 
 ## Energy Dashboard Setup
 

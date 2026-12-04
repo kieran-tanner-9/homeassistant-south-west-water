@@ -33,9 +33,13 @@
       },
       "reauth_confirm": {
         "title": "Re-authenticate",
-        "description": "Your South West Water password is no longer accepted. Enter the current password.",
+        "description": "Your South West Water credentials are no longer accepted. Enter your current email address (or username) and password.",
         "data": {
+          "username": "Email address or username",
           "password": "Password"
+        },
+        "data_description": {
+          "username": "Whatever you type into the Username box when signing in to My Account (normally your email address)."
         }
       }
     },
