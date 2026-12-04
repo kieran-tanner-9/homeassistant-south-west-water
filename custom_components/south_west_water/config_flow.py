@@ -58,7 +58,12 @@ USER_SCHEMA = vol.Schema(
         vol.Optional(CONF_METER_REF): str,
     }
 )
-REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR})
+REAUTH_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_USERNAME): str,
+        vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
+    }
+)
 
 
 def get_tariff_schema(options: Mapping[str, Any] | None = None) -> vol.Schema:
@@ -173,23 +178,37 @@ class SouthWestWaterConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Ask for a new password."""
+        """Ask for updated credentials."""
         errors: dict[str, str] = {}
         entry = self._get_reauth_entry()
         if user_input is not None:
+            username = user_input[CONF_USERNAME].strip()
             error, _ = await self._async_check_login(
-                entry.data[CONF_USERNAME],
+                username,
                 user_input[CONF_PASSWORD],
                 entry.data.get(CONF_METER_REF),
                 discover=False,
             )
             if error is None:
                 return self.async_update_reload_and_abort(
-                    entry, data_updates={CONF_PASSWORD: user_input[CONF_PASSWORD]}
+                    entry,
+                    data_updates={
+                        CONF_USERNAME: username,
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    },
                 )
             errors["base"] = error
+        suggested_username = (
+            user_input[CONF_USERNAME]
+            if user_input is not None
+            else entry.data.get(CONF_USERNAME, "")
+        )
         return self.async_show_form(
-            step_id="reauth_confirm", data_schema=REAUTH_SCHEMA, errors=errors
+            step_id="reauth_confirm",
+            data_schema=self.add_suggested_values_to_schema(
+                REAUTH_SCHEMA, {CONF_USERNAME: suggested_username}
+            ),
+            errors=errors,
         )
 
 

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_USER
-from homeassistant.const import CONF_PASSWORD
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -123,17 +123,19 @@ async def test_reauth_flow(
 
     mock_client.async_login.side_effect = SouthWestWaterAuthError
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_PASSWORD: "wrong"}
+        result["flow_id"], {CONF_USERNAME: "new.user@example.invalid", CONF_PASSWORD: "wrong"}
     )
     assert result["errors"] == {"base": "invalid_auth"}
 
     mock_client.async_login.side_effect = None
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_PASSWORD: "new-fake-password"}
+        result["flow_id"],
+        {CONF_USERNAME: "  new.user@example.invalid  ", CONF_PASSWORD: "new-fake-password"},
     )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
+    assert mock_entry.data[CONF_USERNAME] == "new.user@example.invalid"
     assert mock_entry.data[CONF_PASSWORD] == "new-fake-password"
     mock_client.async_get_meter_serial.assert_not_called()
 
