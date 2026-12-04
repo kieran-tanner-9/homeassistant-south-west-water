@@ -16,7 +16,7 @@ from custom_components.south_west_water.const import CONF_METER_REF, DOMAIN
 FAKE_DATA = {
     CONF_USERNAME: "user@example.invalid",
     CONF_PASSWORD: "fake-password",
-    CONF_METER_REF: "000000",
+    CONF_METER_REF: "12345678",
 }
 FAKE_USAGE = MeterUsage(12.345, dt.datetime(2026, 6, 14, 23, tzinfo=dt.UTC))
 
@@ -36,6 +36,7 @@ def mock_client() -> Generator[AsyncMock]:
     ):
         client = cls.return_value
         client.async_login.return_value = None
+        client.async_get_meter_serial.return_value = FAKE_DATA[CONF_METER_REF]
         client.async_get_year_to_date.return_value = FAKE_USAGE
         yield client
 

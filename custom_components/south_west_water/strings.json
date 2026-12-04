@@ -4,15 +4,15 @@
     "step": {
       "user": {
         "title": "South West Water",
-        "description": "Enter the username or email address you use to sign in to My Account on the South West Water website, plus your smart meter reference.",
+        "description": "Enter the email address (or username) and password you use to sign in to My Account at myaccount.southwestwater.co.uk. Your smart meter is found automatically.",
         "data": {
-          "username": "Username or email address",
+          "username": "Email address or username",
           "password": "Password",
-          "meter_ref": "Meter reference"
+          "meter_ref": "Meter serial number (optional)"
         },
         "data_description": {
-          "username": "Whatever you type into the sign-in box on My Account: either your username or your email address.",
-          "meter_ref": "The smart meter reference shown on your South West Water account."
+          "username": "Whatever you type into the Username box when signing in to My Account (normally your email address).",
+          "meter_ref": "Only needed if your account has more than one smart meter. Leave blank to use the first one."
         }
       },
       "tariffs": {
@@ -42,6 +42,7 @@
     "error": {
       "invalid_auth": "Invalid username or password.",
       "cannot_connect": "Could not connect to South West Water.",
+      "no_smart_meter": "Signed in, but no smart meter readings were found on this account.",
       "unknown": "Unexpected error, check the logs."
     },
     "abort": {
