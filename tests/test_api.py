@@ -389,3 +389,59 @@ async def test_timeout_on_page_fetch() -> None:
     client, _ = make_client(frontdoor=[TimeoutError()])
     with pytest.raises(SouthWestWaterConnectionError):
         await client.async_login()
+
+
+# --- Hourly readings -------------------------------------------------------
+
+
+async def test_hourly_readings_parsed_and_converted_to_utc() -> None:
+    """UK BST timestamps (UTC+1 in June) are converted to UTC and sorted."""
+    client, session = make_client(
+        getMeterReades=[
+            ok(
+                {
+                    "IsDataPresent": True,
+                    "Body": [
+                        {"ReadDateTime": "2026-06-15T02:00:00", "Cons": "0.125"},
+                        {"ReadDateTime": "2026-06-15T01:00:00", "Cons": "0.05"},
+                    ],
+                }
+            )
+        ]
+    )
+    start = dt.datetime(2026, 6, 14, 0, tzinfo=dt.UTC)
+    end = dt.datetime(2026, 6, 15, 10, tzinfo=dt.UTC)
+    rows = await client.async_get_hourly_readings(start, end)
+
+    assert len(rows) == 2
+    # 01:00 BST -> 00:00 UTC, 02:00 BST -> 01:00 UTC
+    assert rows[0].start == dt.datetime(2026, 6, 15, 0, 0, tzinfo=dt.UTC)
+    assert rows[0].consumption_m3 == pytest.approx(0.05)
+    assert rows[1].start == dt.datetime(2026, 6, 15, 1, 0, tzinfo=dt.UTC)
+    assert rows[1].consumption_m3 == pytest.approx(0.125)
+
+    call = session.apex_calls("getMeterReades")[-1]
+    assert call["json"]["params"]["interval"] == "hour"
+    assert call["json"]["params"]["startDate"] == "2026-6-14"
+    assert call["json"]["params"]["endDate"] == "2026-6-15"
+
+
+async def test_hourly_readings_empty_returns_empty_list() -> None:
+    client, _ = make_client(getMeterReades=[ok({"IsDataPresent": False})])
+    rows = await client.async_get_hourly_readings(NOW - dt.timedelta(days=1), NOW)
+    assert rows == []
+
+
+async def test_hourly_readings_negative_consumption_raises() -> None:
+    client, _ = make_client(
+        getMeterReades=[
+            ok(
+                {
+                    "IsDataPresent": True,
+                    "Body": [{"ReadDateTime": "2026-06-15T01:00:00", "Cons": "-0.5"}],
+                }
+            )
+        ]
+    )
+    with pytest.raises(SWWApiError):
+        await client.async_get_hourly_readings(NOW - dt.timedelta(days=1), NOW)

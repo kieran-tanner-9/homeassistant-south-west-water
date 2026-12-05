@@ -63,6 +63,14 @@ class MeterUsage:
     latest_reading: dt.datetime | None
 
 
+@dataclass(frozen=True, slots=True)
+class HourlyReading:
+    """Water consumption for a single UTC clock hour."""
+
+    start: dt.datetime
+    consumption_m3: float
+
+
 def _parse_timestamp(value: Any) -> dt.datetime | None:
     """Parse an ISO 8601 timestamp (UK local time if naive), or return None."""
     if not isinstance(value, str):
@@ -293,6 +301,65 @@ class SouthWestWaterClient:
         now = (now or dt.datetime.now(dt.UTC)).astimezone(SITE_TZ)
         start = dt.datetime(now.year, 1, 1, tzinfo=SITE_TZ)
         return await self.async_get_usage(start, now)
+
+    async def async_get_hourly_readings(
+        self,
+        start: dt.datetime,
+        end: dt.datetime,
+    ) -> list[HourlyReading]:
+        """Return hourly consumption rows between two datetimes, sorted ascending.
+
+        Reuses the current authenticated session if one is already established
+        (e.g. immediately after ``async_get_year_to_date``); otherwise logs in.
+        """
+        if self._csrf_token is None:
+            await self.async_login()
+        serial = await self.async_get_meter_serial()
+
+        start_date = start.astimezone(SITE_TZ).date()
+        end_date = end.astimezone(SITE_TZ).date()
+        _LOGGER.debug(
+            "South West Water hourly poll window: start=%s, end=%s",
+            start_date,
+            end_date,
+        )
+        reads = await self._call(
+            SMART_METER_CLASS,
+            "getMeterReades",
+            {
+                "serialNumber": serial,
+                "startDate": _site_date(start_date),
+                "endDate": _site_date(end_date),
+                "interval": "hour",
+            },
+        )
+        if not isinstance(reads, dict) or not reads.get("IsDataPresent"):
+            return []
+        rows = reads.get("Body")
+        if not isinstance(rows, list) or not rows:
+            return []
+
+        by_hour: dict[dt.datetime, float] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            parsed = _parse_timestamp(row.get("ReadDateTime"))
+            if parsed is None or parsed < MIN_READING_DATETIME:
+                continue
+            raw = row.get("Cons")
+            if raw is None or isinstance(raw, bool):
+                raise SWWApiError("Hourly usage row missing consumption")
+            try:
+                value = float(raw)
+            except (ValueError, TypeError) as err:
+                raise SWWApiError(f"Hourly usage consumption is not a number: {raw!r}") from err
+            if math.isnan(value) or math.isinf(value) or value < 0:
+                raise SWWApiError(f"Hourly usage consumption invalid: {value}")
+
+            hour_utc = parsed.astimezone(dt.UTC).replace(minute=0, second=0, microsecond=0)
+            by_hour[hour_utc] = round(by_hour.get(hour_utc, 0.0) + value, 6)
+
+        return [HourlyReading(hour, cons) for hour, cons in sorted(by_hour.items())]
 
     async def _async_get_latest_reading(self, serial: str) -> dt.datetime | None:
         """Return the time of the most recent meter read."""
