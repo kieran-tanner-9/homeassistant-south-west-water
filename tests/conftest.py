@@ -38,6 +38,7 @@ def mock_client() -> Generator[AsyncMock]:
         client.async_login.return_value = None
         client.async_get_meter_serial.return_value = FAKE_DATA[CONF_METER_REF]
         client.async_get_year_to_date.return_value = FAKE_USAGE
+        client.async_get_hourly_readings.return_value = []
         yield client
 
 

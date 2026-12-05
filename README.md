@@ -29,7 +29,7 @@
 
 ## Features
 
-- 💧 **Water usage sensor** in m³ (`water` device class, `total_increasing`), fully compatible with the Energy dashboard.
+- 💧 **Water usage sensor** in m³ (`water` device class, `total_increasing`), plus **backdated hourly statistics** (`south_west_water:<meter>_water_usage` & `water_cost`) so the Energy dashboard matches South West Water's own hourly/daily charts even when readings are delayed.
 - 💷 **Cost tracking**:
   - **Water cost**: Cumulative volumetric usage cost (`monetary` device class), usable directly in the Energy dashboard.
   - **Volumetric rate**: Combined clean water & sewerage rate per m³.
@@ -73,13 +73,23 @@ Starting with Home Assistant 2026.11, HACS is built into Home Assistant as **Mar
 
 ## Energy Dashboard Setup
 
-1. In Home Assistant, navigate to **Settings → Dashboards → Energy**.
+### Recommended: Exact Hourly Alignment (External Statistics)
+
+Because South West Water's smart meter readings often arrive several hours behind, regular Home Assistant sensors log usage at the time of the poll rather than when you actually used the water.
+
+To keep your Energy dashboard lined up with the South West Water website, this integration also imports **hourly external statistics** directly into Home Assistant's history:
+- On first setup, it backfills the **last 28 days** of hourly usage and cost.
+- On every 6-hour poll, it re-checks the **last 14 days**, filling in any delayed hours and automatically correcting past hours if SWW revises them.
+
+To use this in the Energy dashboard:
+1. Navigate to **Settings → Dashboards → Energy**.
 2. Under **Water consumption**, click **Add water source** (or edit your existing meter).
-3. Select `sensor.south_west_water_water_usage`.
-4. Under **Water cost**, choose:
-   - **"Use an entity tracking the total costs"** and select `sensor.south_west_water_water_cost`, OR
-   - **"Use an entity with current price"** and select `sensor.south_west_water_volumetric_rate`.
+3. Select **South West Water Water usage** (`south_west_water:<meter>_water_usage`).
+4. Under **Water cost**, choose **"Use an entity tracking the total costs"** and select **South West Water Water cost** (`south_west_water:<meter>_water_cost`).
 5. Click **Save**.
+
+> [!TIP]
+> The standard `sensor.south_west_water_*` entities are still available for dashboard cards, automations, or if you prefer the simpler year-to-date sensor in the Energy dashboard.
 
 ## Configuration & Tariffs
 

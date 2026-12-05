@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import MeterUsage, SouthWestWaterClient
 from .const import DEFAULT_SCAN_INTERVAL_HOURS, DOMAIN, MAX_AUTH_FAILURES, MAX_CONSECUTIVE_FAILURES
 from .exceptions import SouthWestWaterAuthError, SouthWestWaterError
+from .statistics import async_import_hourly_statistics
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +59,12 @@ class SouthWestWaterCoordinator(DataUpdateCoordinator[MeterUsage]):
 
         self.consecutive_failures = 0
         self.consecutive_auth_failures = 0
+
+        try:
+            await async_import_hourly_statistics(self.hass, self.config_entry, self.client)
+        except SouthWestWaterError as err:
+            _LOGGER.warning("Skipping hourly statistics update after API error: %s", err)
+
         return data
 
     async def _async_refresh(
